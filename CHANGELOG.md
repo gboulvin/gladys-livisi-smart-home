@@ -12,6 +12,19 @@ the notes of the version's GitHub Release.
 
 ### Added
 
-- First version of the LIVISI Smart Home integration, created from the Gladys JavaScript template.
+- First version of the LIVISI Smart Home integration: local connection to the SHC (port 8080, no cloud), with real-time updates from its event stream and automatic reconnection.
+- Devices: plugs and switches, thermostats (target temperature, temperature, humidity), window/door sensors, shutters (position) and wall transmitters (buttons).
+- Scene triggers: window/door opened or closed, device lost or found, wall button pressed.
+- Scene actions: set a thermostat temperature, set a shutter position, refresh the SHC devices.
+- Dashboard widget "SHC status" and a "Test the connection" button in the configuration.
+- Manifest texts and user documentation in English, French, German and Spanish; new cover image.
+
+### Changed
+
+- The integration SDK is already at its latest version (0.16.1).
+
+### Removed
+
+- The demo devices, the Open-Meteo weather example and their manifest entries, tests and documentation from the template.
 
 [Unreleased]: https://github.com/gboulvin/gladys-livisi-smart-home/commits/main
