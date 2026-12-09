@@ -10,6 +10,8 @@ the notes of the version's GitHub Release.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-09
+
 ### Added
 
 - First version of the LIVISI Smart Home integration: local connection to the SHC (port 8080, no cloud), with real-time updates from its event stream and automatic reconnection.
@@ -27,4 +29,5 @@ the notes of the version's GitHub Release.
 
 - The demo devices, the Open-Meteo weather example and their manifest entries, tests and documentation from the template.
 
-[Unreleased]: https://github.com/gboulvin/gladys-livisi-smart-home/commits/main
+[Unreleased]: https://github.com/gboulvin/gladys-livisi-smart-home/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/gboulvin/gladys-livisi-smart-home/releases/tag/v1.1.0
