@@ -10,11 +10,34 @@ LIVISI SHC controller (formerly RWE/innogy): thermostats, plugs, shutters, senso
 
 ## Configuration
 
-Open the **Configuration** tab of the integration and fill in the requested fields. Each field is explained on the screen. Save: the integration connects and shows its status.
+Open the **Configuration** tab and fill in:
+
+- **SHC address**: the IP address of your LIVISI Smart Home Controller (give it a fixed address in your router).
+- **SHC password**: the local password of the controller.
+
+Save: the integration logs in to the SHC **directly on your home network** (port 8080, no LIVISI cloud, no account) and shows its status. The **Test the connection and refresh devices** button checks it and counts the devices.
 
 ## Usage
 
-The devices found by the integration show up in Gladys. You can add them to your dashboards and use them in your scenes.
+Plugs, switches, thermostats (target temperature, temperature, humidity), window/door sensors, shutters and wall transmitters show up in the **Discovery** tab. Add them to your dashboards and scenes. Changes made on the SHC or on the device itself are pushed to Gladys in real time through the SHC event stream; if the connection drops, the integration reconnects by itself.
+
+Supported properties: on/off, target temperature, temperature, humidity, opened/closed, shutter position, wall button presses. Devices exposing none of them (the SHC itself) are ignored.
+
+## Scenes and dashboards
+
+**Triggers**
+
+- _Window or door opened/closed_: a window/door sensor changes state.
+- _Device lost or found_: a device becomes unreachable or reachable again.
+- _Wall button pressed_: a wall transmitter button is pressed (short or long press).
+
+**Actions**
+
+- _Set a thermostat temperature_ (output `applied`).
+- _Set a shutter position_, 0 to 100 % (output `applied`).
+- _Refresh the SHC devices_ (output `devices`).
+
+**Widget**: _SHC status_ shows the connection, the number of devices, the unreachable ones, a live temperature and a refresh button.
 
 ## Help
 

@@ -1,153 +1,195 @@
 // -----------------------------------------------------------------------------
-// Device registry.
+// Translation of the SHC devices into Gladys devices.
 //
-// Add or remove device types here. Each device lives in its own file and
-// exposes the same shape:
-//   - key                        : short identifier (used in logs)
-//   - deviceExternalId(gladys)   : the device external_id (for dispatch)
-//   - buildDevice(gladys, config): the discovery payload sent to Gladys. Every
-//     feature carries `name`, `min`, `max`, `read_only` and `has_feedback`,
-//     even a text or image one (min: 0, max: 0): see switchDevice.js
-//   - onPoll(gladys, config)      (optional): periodic read, for a device
-//     published with a `poll_frequency` (see createPoller below)
-//   - onSetValue(gladys, {...})   (optional): run a user command
-//   - onGetImage(gladys, {...})   (optional): fresh camera capture, resolved
-//     as an `image/jpg;base64,...` string (cameras only)
-//   - startPush(gladys, config)   (optional): subscribe to a real-time stream
-//   - transport(gladys, config)   (optional): effective transport of the
-//     device, shown as a badge in Gladys. Either a plain string ('local' |
-//     'cloud' | 'unreachable') or an object `{ transport, degraded, message }`
-//     to also flag the "works, but not nominal" state (orange dot + tooltip)
-//   - identify(gladys, {...})     (optional): make the physical device signal
-//     itself (blink...), used by the `identify` manifest action
-//   - actions                     (optional): manifest action handlers, keyed
-//     by the action `key` declared in gladys-assistant-integration.json
-//   - sceneTriggers               (optional): keys of the manifest
-//     `scene_triggers` the device fires with `gladys.publishSceneEvent`
+// A SHC device exposes "capabilities" (SwitchActuator, TemperatureSensor,
+// WindowDoorSensor...), each holding named state properties. The mapping is
+// driven by those PROPERTIES, which are stable across the SHC models:
+//
+//   onState                                -> switch (plugs, light switches)
+//   pointTemperature / setpointTemperature -> thermostat target temperature
+//   temperature                            -> temperature sensor
+//   humidity                               -> humidity sensor
+//   isOpen                                 -> opening sensor (windows, doors)
+//   shutterLevel                           -> shutter position (0-100)
+//   (capability named *Button*)            -> wall transmitter button
+//
+// The SHC device id is the platform id of the Gladys device (stable, never the
+// name the user can change), so external ids survive a rename.
 // -----------------------------------------------------------------------------
 
-import { DEVICE_POLL_FREQUENCIES } from '@gladysassistant/integration-sdk';
-import { weatherStation } from './weatherStation.js';
-import { switchDevice } from './switchDevice.js';
-import { light } from './light.js';
-import { plug } from './plug.js';
-import { motionSensor } from './motionSensor.js';
-import { camera } from './camera.js';
+import {
+  DEVICE_FEATURE_CATEGORIES,
+  DEVICE_FEATURE_TYPES,
+  DEVICE_FEATURE_UNITS,
+} from '@gladysassistant/integration-sdk';
 
-export const DEVICE_BLUEPRINTS = [weatherStation, switchDevice, light, plug, motionSensor, camera];
+export const DEVICE_TYPE = 'device';
+export const BUTTON_FEATURE = 'button';
 
-// Every scene trigger key the devices fire: each one must be declared in the
-// manifest `scene_triggers` field, or the core answers 404 (see the tests).
-export const SCENE_TRIGGER_KEYS = DEVICE_BLUEPRINTS.flatMap((bp) => bp.sceneTriggers ?? []);
+// Gladys click values for the button feature.
+export const BUTTON_STATES = { short: 1, long: 3 };
 
-/**
- * Build the discovery payload for Gladys (all devices).
- */
-export function buildDiscoveredDevices(gladys, config) {
-  return DEVICE_BLUEPRINTS.map((bp) => bp.buildDevice(gladys, config));
-}
+const toBinary = (value) => (value === true || value === 1 ? 1 : 0);
 
-/**
- * Find the blueprint that owns a given device, from its external_id
- * (used to route onPoll / onSetValue / onGetImage to the right device).
- */
-export function findBlueprintByDevice(gladys, device) {
-  return DEVICE_BLUEPRINTS.find((bp) => bp.deviceExternalId(gladys) === device.external_id);
-}
+// One entry per supported state property. `command` is the SHC parameter name
+// used to write it (absent: read-only).
+export const PROPERTY_SPECS = {
+  onState: {
+    name: 'On/Off',
+    category: DEVICE_FEATURE_CATEGORIES.SWITCH,
+    type: DEVICE_FEATURE_TYPES.SWITCH.BINARY,
+    min: 0,
+    max: 1,
+    read_only: false,
+    has_feedback: true,
+    command: 'onState',
+    fromShc: toBinary,
+    toShc: (value) => value === 1,
+  },
+  pointTemperature: thermostatSpec('pointTemperature'),
+  setpointTemperature: thermostatSpec('setpointTemperature'),
+  temperature: {
+    name: 'Temperature',
+    category: DEVICE_FEATURE_CATEGORIES.TEMPERATURE_SENSOR,
+    type: DEVICE_FEATURE_TYPES.SENSOR.DECIMAL,
+    unit: DEVICE_FEATURE_UNITS.CELSIUS,
+    min: -40,
+    max: 100,
+    read_only: true,
+    has_feedback: false,
+    fromShc: Number,
+  },
+  humidity: {
+    name: 'Humidity',
+    category: DEVICE_FEATURE_CATEGORIES.HUMIDITY_SENSOR,
+    type: DEVICE_FEATURE_TYPES.SENSOR.DECIMAL,
+    unit: DEVICE_FEATURE_UNITS.PERCENT,
+    min: 0,
+    max: 100,
+    read_only: true,
+    has_feedback: false,
+    fromShc: Number,
+  },
+  isOpen: {
+    name: 'Opening',
+    category: DEVICE_FEATURE_CATEGORIES.OPENING_SENSOR,
+    type: DEVICE_FEATURE_TYPES.SENSOR.BINARY,
+    min: 0,
+    max: 1,
+    read_only: true,
+    has_feedback: false,
+    fromShc: toBinary,
+  },
+  shutterLevel: {
+    name: 'Shutter position',
+    category: DEVICE_FEATURE_CATEGORIES.SHUTTER,
+    type: DEVICE_FEATURE_TYPES.SHUTTER.POSITION,
+    unit: DEVICE_FEATURE_UNITS.PERCENT,
+    min: 0,
+    max: 100,
+    read_only: false,
+    has_feedback: true,
+    command: 'shutterLevel',
+    fromShc: Number,
+    toShc: Number,
+  },
+};
 
-// Gladys' poll ticks drift by a few milliseconds: a read due within the next
-// half-minute runs now, so a 300 s interval does not slip to 360 s.
-const POLL_TOLERANCE_MS = DEVICE_POLL_FREQUENCIES.EVERY_MINUTES / 2;
-
-/**
- * Create the `onPoll` dispatcher: route the poll to the owner blueprint, at
- * the refresh interval the user chose (`poll_frequency` config, in seconds).
- *
- * Gladys polls a device at a fixed pace, read once when the device is
- * created and at most once a minute (DEVICE_POLL_FREQUENCIES). The polled
- * devices declare that minute, and the slower interval of the config is
- * applied here by skipping the polls in between: the user can change it at
- * any time, without re-creating the devices.
- *
- * Resolves `true` when the device was read, `false` when the poll was
- * skipped. A read that throws is retried at the next poll.
- */
-export function createPoller() {
-  const lastReads = new Map();
-  return async function pollDevice(gladys, device, config) {
-    const blueprint = findBlueprintByDevice(gladys, device);
-    if (!blueprint || typeof blueprint.onPoll !== 'function') {
-      return false;
-    }
-    const now = Date.now();
-    const lastRead = lastReads.get(device.external_id);
-    if (
-      lastRead !== undefined &&
-      now - lastRead < config.poll_frequency * 1000 - POLL_TOLERANCE_MS
-    ) {
-      return false;
-    }
-    await blueprint.onPoll(gladys, config);
-    lastReads.set(device.external_id, now);
-    return true;
-  };
-}
-
-/**
- * Build the `publishTransports` payload: one entry per blueprint that reports
- * its effective transport (dual-channel devices). Devices with a single,
- * obvious channel simply do not implement `transport()`.
- *
- * A blueprint returns either a plain transport string, or an object
- * `{ transport, degraded, message }` when it needs to flag a degraded state
- * (SDK v0.7+): "it works, but not in the nominal mode" — e.g. local preferred
- * but refused, falling back to cloud. Entries WITHOUT `degraded` clear a
- * previously published degraded state, so nominal blueprints have nothing
- * special to do.
- */
-export function buildTransportEntries(gladys, config) {
-  return DEVICE_BLUEPRINTS.filter((bp) => typeof bp.transport === 'function').map((bp) => {
-    const reported = bp.transport(gladys, config);
-    const entry = typeof reported === 'string' ? { transport: reported } : reported;
-    return { external_id: bp.deviceExternalId(gladys), ...entry };
-  });
-}
-
-/**
- * Make a device signal itself (blink...) so the user can spot it among
- * identical hardware. Resolves `false` when the device has no way to.
- *
- * Written once, reached from three surfaces: the `identify` manifest action
- * (Configuration screen), the `identify_device` scene action (src/scenes.js)
- * and the button of the `demo_status` dashboard widget (src/widgets.js).
- */
-export async function signalDevice(gladys, externalId, config) {
-  const blueprint = findBlueprintByDevice(gladys, { external_id: externalId });
-  if (!blueprint || typeof blueprint.identify !== 'function') {
-    return false;
-  }
-  await blueprint.identify(gladys, { config });
-  return true;
-}
-
-/**
- * Handler of the `identify` manifest action: make the chosen device signal
- * itself, and say so under the button.
- *
- * `externalId` comes from the action's dynamic select (`"source": "devices"`
- * in the manifest): the Configuration screen populates the options with the
- * integration's OWN created devices (label = device name, value =
- * external_id), so the user never copies an identifier by hand.
- */
-export async function identifyDevice(gladys, externalId, config) {
-  if (!(await signalDevice(gladys, externalId, config))) {
-    return {
-      en: 'This device has no way to signal itself.',
-      fr: 'Cet appareil ne peut pas se signaler.',
-    };
-  }
+function thermostatSpec(property) {
   return {
-    en: 'Look around: the device is signalling itself.',
-    fr: "Regardez autour de vous : l'appareil se signale.",
+    name: 'Target temperature',
+    category: DEVICE_FEATURE_CATEGORIES.THERMOSTAT,
+    type: DEVICE_FEATURE_TYPES.THERMOSTAT.TARGET_TEMPERATURE,
+    unit: DEVICE_FEATURE_UNITS.CELSIUS,
+    min: 6,
+    max: 30,
+    read_only: false,
+    has_feedback: true,
+    command: property,
+    fromShc: Number,
+    toShc: Number,
   };
+}
+
+const BUTTON_SPEC = {
+  name: 'Button',
+  category: DEVICE_FEATURE_CATEGORIES.BUTTON,
+  type: DEVICE_FEATURE_TYPES.BUTTON.CLICK,
+  min: 0,
+  max: 3,
+  read_only: true,
+  has_feedback: false,
+};
+
+const rawValue = (entry) =>
+  entry && typeof entry === 'object' && 'value' in entry ? entry.value : entry;
+
+// The discovery payload only carries the Gladys-side description of the feature.
+const toFeature = (ids, key, spec) => ({
+  name: spec.name,
+  category: spec.category,
+  type: spec.type,
+  ...(spec.unit ? { unit: spec.unit } : {}),
+  min: spec.min,
+  max: spec.max,
+  read_only: spec.read_only,
+  has_feedback: spec.has_feedback,
+  external_id: ids.feature(key),
+  keep_history: true,
+});
+
+/**
+ * Turn the SHC devices into Gladys devices.
+ *
+ * Returns the discovery payload and the lookup tables the controller needs:
+ *  - `bindings`: feature external_id -> { capabilityId, property, spec }
+ *  - `capabilities`: SHC capability id -> device external_id
+ *  - `featureIds`: device external_id -> Map(property -> feature external_id)
+ *  - `deviceIds`: SHC device id -> device external_id
+ *  - `initialStates`: the states to publish right after discovery
+ */
+export function buildDevices(gladys, shcDevices) {
+  const devices = [];
+  const bindings = new Map();
+  const capabilities = new Map();
+  const deviceIds = new Map();
+  const featureIds = new Map();
+  const initialStates = [];
+
+  for (const shc of shcDevices) {
+    const ids = gladys.externalIds(DEVICE_TYPE, shc.id);
+    const features = [];
+    const ownFeatureIds = new Map();
+    for (const capability of shc.capabilities) {
+      for (const [property, entry] of Object.entries(capability.state ?? {})) {
+        const spec = PROPERTY_SPECS[property];
+        // Two capabilities exposing the same property: keep the first one.
+        if (!spec || bindings.has(ids.feature(property))) continue;
+        features.push(toFeature(ids, property, spec));
+        ownFeatureIds.set(property, ids.feature(property));
+        bindings.set(ids.feature(property), { capabilityId: capability.id, property, spec });
+        capabilities.set(capability.id, ids.device);
+        initialStates.push({
+          device_feature_external_id: ids.feature(property),
+          state: spec.fromShc(rawValue(entry)),
+        });
+      }
+      if (/button/i.test(capability.type) && !ownFeatureIds.has(BUTTON_FEATURE)) {
+        features.push(toFeature(ids, BUTTON_FEATURE, BUTTON_SPEC));
+        ownFeatureIds.set(BUTTON_FEATURE, ids.feature(BUTTON_FEATURE));
+        capabilities.set(capability.id, ids.device);
+      }
+    }
+    if (features.length === 0) continue; // the SHC itself, bridges...
+    deviceIds.set(shc.id, ids.device);
+    featureIds.set(ids.device, ownFeatureIds);
+    devices.push({
+      name: shc.name,
+      external_id: ids.device,
+      model: shc.type,
+      should_poll: false,
+      features,
+    });
+  }
+  return { devices, bindings, capabilities, deviceIds, featureIds, initialStates };
 }
